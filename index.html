@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Fast Inventory Admin</title>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root { --accent: #00b894; --dark: #1e272e; --err: #ff7675; --warn: #fdcb6e; }
+        body { font-family: system-ui, sans-serif; background: #f1f2f6; margin: 0; overflow-x: hidden; }
+        
+        .header { background: var(--dark); color: white; padding: 15px; font-weight: bold; text-align: center; }
+        
+        /* ⚡ POS Style Fast Scanner Area */
+        #scannerContainer { 
+            position: relative; margin: 10px; height: 220px; background: #000; 
+            border-radius: 15px; overflow: hidden; border: 3px solid #34495e; 
+        }
+        #reader { width: 100% !important; height: 100% !important; }
+        #reader video { object-fit: cover !important; height: 100% !important; }
+
+        .focus-guide {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            width: 220px; height: 110px; border: 2px solid var(--accent); border-radius: 10px;
+            box-shadow: 0 0 0 2000px rgba(0, 0, 0, 0.5); z-index: 5; pointer-events: none;
+        }
+
+        .card { background: white; margin: 10px; padding: 15px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
+        
+        .input-group { margin-bottom: 12px; }
+        label { font-size: 11px; font-weight: bold; color: #636e72; text-transform: uppercase; display: block; margin-bottom: 4px; }
+        input { width: 100%; padding: 12px; border: 2px solid #eee; border-radius: 8px; font-size: 16px; box-sizing: border-box; outline: none; }
+        input:focus { border-color: var(--accent); }
+        input[readonly] { background: #f9f9f9; color: #999; }
+
+        .btn-update { width: 100%; padding: 16px; background: var(--accent); color: white; border: none; border-radius: 10px; font-size: 17px; font-weight: bold; cursor: pointer; box-shadow: 0 4px 0 #008168; }
+        .btn-update:active { transform: translateY(2px); box-shadow: 0 2px 0 #008168; }
+        
+        #msg { text-align: center; padding: 8px; border-radius: 8px; margin: 5px 10px; font-size: 14px; font-weight: bold; display: none; }
+        .stock-info { color: var(--accent); font-weight: bold; font-size: 13px; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div class="header">⚡ STOCK MANAGER PRO</div>
+
+<div id="scannerContainer">
+    <div id="reader"></div>
+    <div class="focus-guide"></div>
+</div>
+
+<div id="msg"></div>
+
+<div class="card">
+    <div class="input-group">
+        <label>Barcode</label>
+        <input type="text" id="p_code" placeholder="Scanning..." readonly>
+    </div>
+
+    <div class="input-group">
+        <label>Product Name</label>
+        <input type="text" id="p_name" placeholder="Enter name">
+    </div>
+
+    <div style="display: flex; gap: 10px;">
+        <div class="input-group" style="flex:1;">
+            <label>Sale Price</label>
+            <input type="number" id="p_price" placeholder="0">
+        </div>
+        <div class="input-group" style="flex:1;">
+            <label>Cost Price</label>
+            <input type="number" id="p_cost" placeholder="0">
+        </div>
+    </div>
+
+    <div class="input-group">
+        <label>Add New Stock (Qty)</label>
+        <input type="number" id="p_stock" placeholder="Enter quantity">
+        <div id="current_stock_info" class="stock-info">Current: 0</div>
+    </div>
+
+    <button class="btn-update" id="saveBtn">UPDATE INVENTORY</button>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { getDatabase, ref, get, update, increment } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAbdQcBsj5-DWyo7VZhUCtDbnT6CeJAt90",
+  authDomain: "shop-pos-59971.firebaseapp.com",
+  databaseURL: "https://shop-pos-59971-default-rtdb.firebaseio.com",
+  projectId: "shop-pos-59971",
+  storageBucket: "shop-pos-59971.firebasestorage.app",
+  messagingSenderId: "624757293899",
+  appId: "1:624757293899:web:a4e633cfe629eb0ac6dece"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+let scanningLock = false;
+
+// 🔍 Fetch Data Function
+async function fetchProduct(code) {
+    const snap = await get(ref(db, `Products/${code}`));
+    if (snap.exists()) {
+        const data = snap.val();
+        document.getElementById('p_name').value = data.Name || '';
+        document.getElementById('p_price').value = data.Price || '';
+        document.getElementById('p_cost').value = data.Cost || '';
+        document.getElementById('current_stock_info').innerText = "Current Stock: " + (data.Stock || 0);
+        showMsg("Found: " + data.Name, "#55efc4");
+    } else {
+        clearForm(false);
+        document.getElementById('current_stock_info').innerText = "New Item (0 Stock)";
+        showMsg("New Item Detected", "#fdcb6e");
+    }
+}
+
+// 📸 Scanner Implementation (Same as POS)
+const html5QrCode = new Html5Qrcode("reader");
+html5QrCode.start(
+    { facingMode: "environment" }, 
+    { fps: 25, qrbox: null, aspectRatio: 1.0 }, 
+    (code) => {
+        if (scanningLock) return;
+        scanningLock = true;
+        
+        const cleanCode = code.trim();
+        document.getElementById('p_code').value = cleanCode;
+        fetchProduct(cleanCode);
+        
+        if (navigator.vibrate) navigator.vibrate(60);
+        
+        // Lock briefly to prevent multiple scans of same item
+        setTimeout(() => { scanningLock = false; }, 2000);
+    }
+);
+
+// 💾 Save Logic
+document.getElementById('saveBtn').addEventListener('click', async () => {
+    const code = document.getElementById('p_code').value;
+    const name = document.getElementById('p_name').value;
+    const price = Number(document.getElementById('p_price').value);
+    const cost = Number(document.getElementById('p_cost').value);
+    const addQty = Number(document.getElementById('p_stock').value) || 0;
+
+    if (!code || !name || !price) return alert("Scan item and enter details!");
+
+    const updates = {};
+    updates[`Products/${code}/Name`] = name;
+    updates[`Products/${code}/Price`] = price;
+    updates[`Products/${code}/Cost`] = cost;
+    updates[`Products/${code}/Stock`] = increment(addQty);
+
+    try {
+        await update(ref(db), updates);
+        showMsg("✅ Updated Successfully!", "#55efc4");
+        setTimeout(() => clearForm(true), 1500);
+    } catch (e) {
+        showMsg("❌ Save Failed", "#ff7675");
+    }
+});
+
+function showMsg(txt, color) {
+    const m = document.getElementById('msg');
+    m.innerText = txt; m.style.background = color; m.style.display = "block";
+    setTimeout(() => m.style.display = "none", 3000);
+}
+
+function clearForm(full) {
+    if(full) document.getElementById('p_code').value = '';
+    document.getElementById('p_name').value = '';
+    document.getElementById('p_price').value = '';
+    document.getElementById('p_cost').value = '';
+    document.getElementById('p_stock').value = '';
+    document.getElementById('current_stock_info').innerText = 'Current: 0';
+}
+</script>
+</body>
+</html>
